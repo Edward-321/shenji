@@ -18,7 +18,11 @@ def verify(item):
     assert data['dist']['tarball']==entry['resolved'],(path,'tarball')
     assert data['dist']['integrity']==entry['integrity'],(path,'integrity')
     for key in ['dependencies','optionalDependencies','peerDependencies','peerDependenciesMeta']:
-        assert data.get(key,{})==entry.get(key,{}),(path,key)
+        expected=data.get(key,{})
+        if key=='dependencies':
+            # npm lock v3 stores optional overrides only under optionalDependencies.
+            expected={k:v for k,v in expected.items() if k not in data.get('optionalDependencies',{})}
+        assert expected==entry.get(key,{}),(path,key)
     if name=='@deepseek-ai/dsh' or name.startswith('@deepseek-ai/dsh-'):
         assert ver=='0.2.2-rc.5',(path,'unexpected DSH version',ver)
     installed=root/path/'package.json'

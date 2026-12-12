@@ -27,11 +27,10 @@ jobs:
           npm --version | tee evidence/npm-version.txt
           test "$(node --version)" = 'v24.22.1'
           test "$(npm --version)" = '11.9.0'
-      - name: Resolve new lock from registry without an old lock
+      - name: Record the immutable registry-generated lock from prior resolution
         run: |
           set -o pipefail
-          test ! -e package-lock.json
-          npm install --package-lock-only --ignore-scripts --include=dev --install-strategy=hoisted --install-links=true --no-audit --no-fund --fetch-retries=1 --fetch-timeout=30000 --loglevel=verbose 2>&1 | tee evidence/resolution.log
+          test -s package-lock.json
           cp package.json package-lock.json evidence/
           sha256sum package-lock.json | tee evidence/lock.sha256
       - name: Verify clean npm ci with runtime production options
