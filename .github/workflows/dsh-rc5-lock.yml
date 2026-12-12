@@ -1,0 +1,54 @@
+name: DSH rc5 lock repair
+on:
+  push:
+    branches: ['repair/dsh-rc5-lock-*']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.1'
+          registry-url: https://registry.npmjs.org/
+      - name: Pin npm and record actual tools
+        run: |
+          npm install --global npm@11.9.0 --ignore-scripts --no-audit --no-fund
+          mkdir -p evidence
+          node --version | tee evidence/node-version.txt
+          npm --version | tee evidence/npm-version.txt
+          test "$(node --version)" = 'v24.22.1'
+          test "$(npm --version)" = '11.9.0'
+      - name: Resolve new lock from registry without an old lock
+        run: |
+          set -o pipefail
+          test ! -e package-lock.json
+          npm install --package-lock-only --ignore-scripts --include=dev --install-strategy=hoisted --install-links=true --no-audit --no-fund --fetch-retries=1 --fetch-timeout=30000 --loglevel=verbose 2>&1 | tee evidence/resolution.log
+          cp package.json package-lock.json evidence/
+          sha256sum package-lock.json | tee evidence/lock.sha256
+      - name: Verify clean npm ci with runtime production options
+        run: |
+          set -o pipefail
+          mkdir clean-ci
+          cp package.json package-lock.json clean-ci/
+          cd clean-ci
+          npm ci --ignore-scripts --omit=optional --include=dev --install-strategy=hoisted --install-links=true --no-audit --no-fund --loglevel=verbose 2>&1 | tee ../evidence/ci.log
+          cmp package-lock.json ../package-lock.json
+          npm ls --all --json > ../evidence/npm-ls.json
+          python3 ../validate-lock.py . ../evidence
+      - name: Keep lock, validation and failure evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dsh-rc5-lock-evidence
+          path: evidence/
+          retention-days: 30
+          if-no-files-found: error
