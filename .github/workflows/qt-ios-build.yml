@@ -1,0 +1,130 @@
+name: Qt iOS Build (qtbase 6.10.3 arm64 minOS 17.0 static)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cloud-qt-ios-build]
+
+concurrency:
+  group: qt-ios-build
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  qtbase-ios:
+    name: qtbase iOS arm64 static
+    runs-on: macos-15
+    timeout-minutes: 330
+    steps:
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sysctl -n hw.ncpu hw.memsize
+          (command -v ninja && ninja --version) || brew install ninja
+          cmake --version | head -n 1
+
+      - name: Fetch and verify qtbase 6.10.3 source
+        run: |
+          curl -fL --retry 3 -o qtbase.tar.xz \
+            https://download.qt.io/official_releases/qt/6.10/6.10.3/submodules/qtbase-everywhere-src-6.10.3.tar.xz
+          echo "383dc907816338f0cba72088a524c07458dfc69ce684ca9132fcc4fe91c24b0b  qtbase.tar.xz" | shasum -a 256 -c -
+          tar -xJf qtbase.tar.xz
+
+      - name: Configure (iOS arm64 minOS 17.0 Release static)
+        run: |
+          cmake -S qtbase-everywhere-src-6.10.3 -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DQT_BUILD_EXAMPLES=OFF \
+            -DQT_BUILD_TESTS=OFF \
+            -DQT_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-ios-install"
+
+      - name: Build
+        run: cmake --build build -v
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Audit all framework members (arm64 / iOS / minos 17.0)
+        run: |
+          set -e
+          LIB="$RUNNER_TEMP/qt-ios-install/lib"
+          AUDIT="$RUNNER_TEMP/audit-summary.txt"
+          : > "$AUDIT"
+          tmp="$(mktemp -d)"
+          total=0; bad=0; frameworks=0
+          for fw in "$LIB"/*.framework; do
+            name="$(basename "$fw" .framework)"
+            bin="$fw/$name"
+            frameworks=$((frameworks+1))
+            [ -f "$bin" ] || { echo "MISSING binary: $name" >> "$AUDIT"; bad=$((bad+1)); continue; }
+            type="$(file -b "$bin")"
+            case "$type" in
+              "current ar archive")
+                rm -rf "$tmp"; mkdir -p "$tmp"
+                n=0
+                for m in $(ar t "$bin"); do
+                  case "$m" in __.SYMDEF*) continue ;; esac
+                  (cd "$tmp" && ar x "$bin" "$m")
+                  [ -f "$tmp/$m" ] || continue
+                  n=$((n+1)); total=$((total+1))
+                  arch="$(lipo -info "$tmp/$m" | awk -F: '{print $NF}' | tr -d ' ')"
+                  out="$(otool -l "$tmp/$m")"
+                  platform="$(echo "$out" | awk '/LC_BUILD_VERSION/{f=1} f && /platform /{print $2; exit}')"
+                  minos="$(echo "$out" | awk '/LC_BUILD_VERSION/{f=1} f && /minos /{print $2; exit}')"
+                  if [ "$arch" != "arm64" ] || [ "$platform" != "IOS" ] || [ "$minos" != "17.0" ]; then
+                    echo "BAD: $name member $m arch=$arch platform=$platform minos=$minos" >> "$AUDIT"
+                    bad=$((bad+1))
+                  fi
+                done
+                echo "framework $name: $n members" >> "$AUDIT"
+                ;;
+              *)
+                echo "UNEXPECTED type for $name: $type" >> "$AUDIT"
+                bad=$((bad+1))
+                ;;
+            esac
+          done
+          echo "frameworks=$frameworks members=$total bad=$bad" >> "$AUDIT"
+          cat "$AUDIT"
+          cp "$AUDIT" audit-summary.txt
+          if [ "$bad" -ne 0 ]; then
+            echo "::error::audit failed: bad=$bad (expected arm64 / iOS / 17.0 for every member)"
+            exit 1
+          fi
+
+      - name: Upload install tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: qtbase-ios-arm64-minos17-static
+          path: ${{ runner.temp }}/qt-ios-install
+          if-no-files-found: error
+
+      - name: Upload audit summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-summary
+          path: audit-summary.txt
+          if-no-files-found: error
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Qt iOS 构建产物"
+            echo ""
+            echo '```'
+            ls -la "$RUNNER_TEMP/qt-ios-install/lib" 2>/dev/null || echo "(无)"
+            echo '```'
+            echo ""
+            cat audit-summary.txt 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
