@@ -44,8 +44,12 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-host"
           cmake --build build-host --parallel
           cmake --install build-host
-          "$RUNNER_TEMP/qt-host/bin/moc" --version
-          "$RUNNER_TEMP/qt-host/libexec/rcc" --version 2>/dev/null || true
+          # Qt 6 host tools live in libexec/ on macOS (bin/ on Windows layouts) — probe both
+          for t in moc rcc uic; do
+            p="$RUNNER_TEMP/qt-host/libexec/$t"
+            [ -x "$p" ] || p="$RUNNER_TEMP/qt-host/bin/$t"
+            "$p" --version || { echo "::error::$t not found in host install"; exit 1; }
+          done
 
       - name: Configure (iOS arm64 minOS 17.0 Release static)
         run: |
