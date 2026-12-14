@@ -25,14 +25,15 @@ env:
   BEEWARE_TAG: 3.13-b19
   BEEWARE_ASSET: Python-3.13-iOS-support.b19.tar.gz
   BEEWARE_SHA: f1d27dc103e12726381d23e564dca490ebd5ded1ef3d207dce8cdd2deff1dbb7
-  PY_HOST: ${{ runner.temp }}/py-host
-  PY_TARGET: ${{ runner.temp }}/py-target
 
 jobs:
   pyside6-ios:
     name: PySide6 iOS arm64 static
     runs-on: macos-15
     timeout-minutes: 330
+    env:
+      PY_HOST: ${{ runner.temp }}/py-host
+      PY_TARGET: ${{ runner.temp }}/py-target
     steps:
       - name: Show toolchain
         run: |

@@ -2,8 +2,6 @@ name: Qt iOS Build (qtbase 6.10.3 arm64 minOS 17.0 static)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [cloud-qt-ios-build]
 
 concurrency:
   group: qt-ios-build
