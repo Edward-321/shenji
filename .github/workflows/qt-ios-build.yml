@@ -91,7 +91,7 @@ jobs:
                 rm -rf "$tmp"; mkdir -p "$tmp"
                 n=0
                 for m in $(ar t "$bin"); do
-                  case "$m" in __.SYMDEF*) continue ;; esac
+                  case "$m" in *.o) ;; *) continue ;; esac
                   (cd "$tmp" && ar x "$bin" "$m")
                   [ -f "$tmp/$m" ] || continue
                   n=$((n+1)); total=$((total+1))
