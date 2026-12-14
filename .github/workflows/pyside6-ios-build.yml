@@ -120,6 +120,21 @@ jobs:
       - name: Cross-compile PySide6 iOS (official driver)
         run: |
           cd pyside-setup-$PYSIDE_VER
+          # qtbase-only Qt 没有 QtQml；QtQmlFeatures（CPython 扩展）依赖 libpysideqml
+          # 头文件（需 Qt6 Qml），官方路径无法在 qtbase-only 下编译。
+          # 通过 setup.py --skip-modules=QmlFeatures → -DSKIP_MODULES →
+          # DISABLE_QtQmlFeatures=1 跳过（PySideSetup.cmake 非 Qt 模块默认启用）。
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          p = Path("tools/cross_compile_ios/main.py")
+          s = p.read_text()
+          old = '"--no-qt-tools",'
+          assert s.count(old) == 1, f"expected 1 occurrence, got {s.count(old)}"
+          s = s.replace(old, '"--no-qt-tools",\n        "--skip-modules=QmlFeatures",')
+          p.write_text(s)
+          print("patched: --skip-modules=QmlFeatures injected")
+          PYEOF
+          grep -n 'skip-modules' tools/cross_compile_ios/main.py
           python3 tools/cross_compile_ios/main.py \
             --qt-install-path "$QT_ROOT" \
             --arch arm64
