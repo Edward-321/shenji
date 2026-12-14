@@ -34,6 +34,19 @@ jobs:
           echo "383dc907816338f0cba72088a524c07458dfc69ce684ca9132fcc4fe91c24b0b  qtbase.tar.xz" | shasum -a 256 -c -
           tar -xJf qtbase.tar.xz
 
+      - name: Build host qtbase (macOS arm64 — provides moc/rcc/uic for cross build)
+        run: |
+          cmake -S qtbase-everywhere-src-6.10.3 -B build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQT_BUILD_EXAMPLES=OFF \
+            -DQT_BUILD_TESTS=OFF \
+            -DQT_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-host"
+          cmake --build build-host --parallel
+          cmake --install build-host
+          "$RUNNER_TEMP/qt-host/bin/moc" --version
+          "$RUNNER_TEMP/qt-host/libexec/rcc" --version 2>/dev/null || true
+
       - name: Configure (iOS arm64 minOS 17.0 Release static)
         run: |
           cmake -S qtbase-everywhere-src-6.10.3 -B build -G Ninja \
@@ -42,6 +55,7 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
             -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DQT_HOST_PATH="$RUNNER_TEMP/qt-host" \
             -DBUILD_SHARED_LIBS=OFF \
             -DQT_BUILD_EXAMPLES=OFF \
             -DQT_BUILD_TESTS=OFF \
