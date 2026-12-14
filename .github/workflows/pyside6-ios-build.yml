@@ -1,9 +1,14 @@
 name: PySide6 iOS Build (6.12.1 arm64 minOS 17.0 static)
 
-# PySide6 6.12.1 是首个原生支持 iOS 交叉编译的版本（if(CMAKE_SYSTEM_NAME STREQUAL "iOS") → STATIC + xcrun sdk 探测）。
-# 版本策略：Qt 6.12.1 + PySide6 6.12.1 配对（PySide6 6.10.3 无 iOS 支持，需大规模后移植，风险高）。
-# 目标 CPython：BeeWare Python-Apple-support 3.13-b19（iOS support，CPython 3.13.x，本地已验证过同类）。
-# 依赖图：qtbase 6.12.1（host 工具 + iOS 静态）→ host shiboken6 → host shiboken6_generator → target shiboken6 → target pyside6。
+# 官方 iOS 交叉编译驱动：pyside-setup 6.12.1 tools/cross_compile_ios/main.py
+# （第四跑教训：手工分组件 cmake 需自行拼 Qt6/Python/libclang/QFP 路径，极易踩坑；
+#   6.12.1 自带官方交叉驱动 + iOS 工具链模板，改走官方路径）
+# 链路：qtbase 6.12.1（macos host 工具 + iOS device 静态）→ venv + pip 构建依赖 →
+#       libclang 23.1.1 官方预编译（LLVM_INSTALL_DIR）→
+#       官方驱动（内部下载 python.org 3.15.0 iOS XCframework，SHA 上游内置锁定；
+#       生成含 qt.toolchain.cmake 的 iOS 工具链；跑 setup.py bdist_wheel --plat-name=ios_arm64）
+#       → dist_ios/*.whl → 解包审计（每成员 arm64 / iOS / minos 17.0）
+# 目标 Python 变更：python.org 3.15.0 iOS（官方驱动默认），替代 BeeWare 3.13 方案。
 
 on:
   workflow_dispatch:
@@ -22,9 +27,9 @@ env:
   QTBASE_SHA: cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53
   PYSIDE_VER: 6.12.1
   PYSIDE_SHA: 89b455f2c8b7d2172826bbc62f02e7c1d28232ba91f4cf3cd084c87ced052c22
-  BEEWARE_TAG: 3.13-b19
-  BEEWARE_ASSET: Python-3.13-iOS-support.b19.tar.gz
-  BEEWARE_SHA: f1d27dc103e12726381d23e564dca490ebd5ded1ef3d207dce8cdd2deff1dbb7
+  LIBCLANG_URL: https://download.qt.io/development_releases/prebuilt/libclang/libclang-release_23.1.1-based-macos-universal.7z
+  # 官方发布同目录 .sha256（download.qt.io）
+  LIBCLANG_SHA: 0139437523f90def754e750d802397d8e5f031d8805ceb7d77865f47a6b6df73
 
 jobs:
   pyside6-ios:
@@ -32,22 +37,22 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 330
     steps:
-      - name: Set up shared env
+      - name: Checkout (audit script)
+        uses: actions/checkout@v4
+
+      - name: Set up shared env (venv + toolchain)
         run: |
-          echo "PY_HOST=$RUNNER_TEMP/py-host" >> "$GITHUB_ENV"
-          echo "PY_TARGET=$RUNNER_TEMP/py-target" >> "$GITHUB_ENV"
-          echo "RUNNER_TEMP=$RUNNER_TEMP"
-      - name: Show toolchain
-        run: |
-          sw_vers
-          xcodebuild -version
+          echo "QT_ROOT=$RUNNER_TEMP/qt" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           xcrun --sdk iphoneos --show-sdk-version
           sysctl -n hw.ncpu hw.memsize
           (command -v ninja && ninja --version) || brew install ninja
+          (command -v 7z) || brew install 7zip
           cmake --version | head -n 1
           python3 --version
 
-      # ---------- Stage A: Qt 6.12.1 (host tools + iOS static) ----------
+      # ---------- Stage A: Qt 6.12.1（host macos + iOS device 静态）----------
       - name: Fetch and verify qtbase 6.12.1 source
         run: |
           curl -fL --retry 3 -o qtbase.tar.xz \
@@ -55,66 +60,39 @@ jobs:
           echo "$QTBASE_SHA  qtbase.tar.xz" | shasum -a 256 -c -
           tar -xJf qtbase.tar.xz
 
-      - name: Build host qtbase (provides moc/rcc/uic)
+      - name: Build host qtbase (macos, provides moc/rcc/uic)
         run: |
           cmake -S qtbase-everywhere-src-$QTBASE_VER -B build-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_BUILD_BENCHMARKS=OFF \
-            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-host"
+            -DCMAKE_INSTALL_PREFIX="$QT_ROOT/macos"
           cmake --build build-host --parallel
           cmake --install build-host
           for t in moc rcc uic; do
-            p="$RUNNER_TEMP/qt-host/libexec/$t"; [ -x "$p" ] || p="$RUNNER_TEMP/qt-host/bin/$t"
+            p="$QT_ROOT/macos/libexec/$t"; [ -x "$p" ] || p="$QT_ROOT/macos/bin/$t"
             "$p" --version || { echo "::error::$t not found"; exit 1; }
           done
 
       - name: Configure Qt iOS arm64 minOS 17.0 static
         run: |
-          cmake -S qtbase-everywhere-src-$QTBASE_VER -B build -G Ninja \
+          cmake -S qtbase-everywhere-src-$QTBASE_VER -B build-ios -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
             -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DQT_HOST_PATH="$RUNNER_TEMP/qt-host" \
+            -DQT_HOST_PATH="$QT_ROOT/macos" \
             -DBUILD_SHARED_LIBS=OFF \
             -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_BUILD_BENCHMARKS=OFF \
-            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-ios-install"
-          # 确保 PySide6 需要的模块齐全（Core/Gui/Widgets/Network/Sql/Xml/Concurrent/PrintSupport/OpenGL/OpenGLWidgets/Test/Svg）
-          true
+            -DCMAKE_INSTALL_PREFIX="$QT_ROOT/ios_device"
 
       - name: Build Qt iOS
-        run: cmake --build build --parallel
+        run: cmake --build build-ios --parallel
 
       - name: Install Qt iOS
-        run: cmake --install build
+        run: cmake --install build-ios
 
-      # ---------- Stage B: 目标 CPython（BeeWare iOS support） ----------
-      - name: Fetch and verify CPython iOS (BeeWare 3.13-b19)
-        run: |
-          curl -fL --retry 3 -o py-ios.tar.gz \
-            "https://github.com/beeware/Python-Apple-support/releases/download/$BEEWARE_TAG/$BEEWARE_ASSET"
-          echo "$BEEWARE_SHA  py-ios.tar.gz" | shasum -a 256 -c -
-          mkdir -p py-ios && tar -xzf py-ios.tar.gz -C py-ios
-
-      - name: Locate + normalize iOS Python framework (device slice)
-        id: pyloc
-        run: |
-          # 只取设备 slice ios-arm64（排除 simulator），lipo 归一化为 thin arm64
-          PYDIR="$(find py-ios -type d -path '*/ios-arm64/*.framework' | head -1)"
-          [ -n "$PYDIR" ] || { echo "::error::no ios-arm64 Python.framework found"; find py-ios -maxdepth 5 -type d | head -40; exit 1; }
-          PY_HDR="$PYDIR/Headers"
-          [ -d "$PY_HDR" ] || { echo "::error::no Headers at $PY_HDR"; exit 1; }
-          mkdir -p thin && lipo "$PYDIR/Python" -thin arm64 -output thin/Python 2>/dev/null || cp "$PYDIR/Python" thin/Python
-          PY_BIN="$PWD/thin/Python"
-          echo "PYDIR=$PYDIR"
-          echo "PY_BIN=$PY_BIN"
-          echo "PY_HDR=$PY_HDR"
-          file -b "$PY_BIN"
-          echo "py_bin=$PY_BIN" >> "$GITHUB_OUTPUT"
-          echo "py_hdr=$PY_HDR" >> "$GITHUB_OUTPUT"
-
-      # ---------- Stage C: host shiboken6 + generator ----------
+      # ---------- Stage B: PySide6 源码 + python 构建依赖 + libclang ----------
       - name: Fetch PySide6 6.12.1 source
         run: |
           curl -fL --retry 3 -o pyside-setup.tar.gz \
@@ -122,97 +100,66 @@ jobs:
           echo "$PYSIDE_SHA  pyside-setup.tar.gz" | shasum -a 256 -c -
           tar -xzf pyside-setup.tar.gz
 
-      - name: Build host shiboken6 (libshiboken + shiboken module)
+      - name: Install python build deps (venv)
         run: |
-          cmake -S pyside-setup-$PYSIDE_VER/sources/shiboken6 -B build-shib-host -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DPython3_EXECUTABLE="$(which python3)" \
-            -DCMAKE_INSTALL_PREFIX="$PY_HOST"
-          cmake --build build-shib-host --parallel
-          cmake --install build-shib-host
-          echo "PYTHONPATH=$PY_HOST/lib/python3.13/site-packages" >> "$GITHUB_ENV"
+          python3 -m pip install -q \
+            "setuptools==78.1.0" "packaging==24.2" "build==1.2.2.post1" "wheel==0.46.3" \
+            jinja2 tqdm certifi
+          python3 -c "import setuptools, wheel, jinja2, tqdm; print('venv deps ok')"
 
-      - name: Build host shiboken6_generator
+      - name: Fetch and extract libclang 23.1.1 (official prebuilt)
         run: |
-          export PYTHONPATH="$PY_HOST/lib/python3.13/site-packages"
-          cmake -S pyside-setup-$PYSIDE_VER/sources/shiboken6_generator -B build-gen-host -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$PY_HOST" \
-            -DCMAKE_INSTALL_PREFIX="$PY_HOST"
-          cmake --build build-gen-host --parallel
-          cmake --install build-gen-host
-          ls -la "$PY_HOST/bin" 2>/dev/null || true
-          "$PY_HOST/bin/shiboken6" --version || { echo "::error::shiboken6 generator missing"; exit 1; }
+          curl -fL --retry 3 -o libclang.7z "$LIBCLANG_URL"
+          echo "$LIBCLANG_SHA  libclang.7z" | shasum -a 256 -c -
+          7z x -y libclang.7z > /dev/null
+          [ -d libclang ] || { echo "::error::libclang dir missing"; exit 1; }
+          ls libclang/lib/cmake/clang libclang/lib/cmake/llvm 2>/dev/null | head -6
+          echo "LLVM_INSTALL_DIR=$PWD/libclang" >> "$GITHUB_ENV"
 
-      # ---------- Stage D: target shiboken6 (iOS) ----------
-      - name: Build target shiboken6 (iOS arm64 static)
+      # ---------- Stage C: 官方 iOS 交叉编译驱动 ----------
+      - name: Cross-compile PySide6 iOS (official driver)
         run: |
-          export PYTHONPATH="$PY_HOST/lib/python3.13/site-packages"
-          export PATH="$PY_HOST/bin:$PATH"
-          cmake -S pyside-setup-$PYSIDE_VER/sources/shiboken6 -B build-shib-ios -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
-            -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DPython3_EXECUTABLE="$(which python3)" \
-            -DPython3_INCLUDE_DIR="${{ steps.pyloc.outputs.py_hdr }}" \
-            -DPython3_LIBRARY="${{ steps.pyloc.outputs.py_bin }}" \
-            -DCMAKE_INSTALL_PREFIX="$PY_TARGET"
-          cmake --build build-shib-ios --parallel
-          cmake --install build-shib-ios
-          find "$PY_TARGET" -name 'libshiboken*.a' -o -name 'Shiboken6Config*.cmake' | head
+          cd pyside-setup-$PYSIDE_VER
+          python3 tools/cross_compile_ios/main.py \
+            --qt-install-path "$QT_ROOT" \
+            --arch arm64
 
-      # ---------- Stage E: target pyside6 (iOS) ----------
-      - name: Build target pyside6 (iOS arm64 static)
+      - name: Unpack wheels for audit
         run: |
-          export PYTHONPATH="$PY_HOST/lib/python3.13/site-packages"
-          export PATH="$PY_HOST/bin:$PATH"
-          cmake -S pyside-setup-$PYSIDE_VER/sources/pyside6 -B build-pyside-ios -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
-            -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DPython3_EXECUTABLE="$(which python3)" \
-            -DPython3_INCLUDE_DIR="${{ steps.pyloc.outputs.py_hdr }}" \
-            -DPython3_LIBRARY="${{ steps.pyloc.outputs.py_bin }}" \
-            -DQT_HOST_PATH="$RUNNER_TEMP/qt-host" \
-            -DQt6_DIR="$RUNNER_TEMP/qt-ios-install/lib/cmake/Qt6" \
-            -DShiboken6_DIR="$PY_TARGET/lib/cmake/Shiboken6" \
-            -DCMAKE_INSTALL_PREFIX="$PY_TARGET"
-          cmake --build build-pyside-ios --parallel
-          cmake --install build-pyside-ios
+          cd pyside-setup-$PYSIDE_VER/dist_ios
+          ls -la
+          mkdir -p "$RUNNER_TEMP/wheel-unpack"
+          for w in *.whl; do
+            [ -e "$w" ] || { echo "::error::no wheels produced"; exit 1; }
+            d="$RUNNER_TEMP/wheel-unpack/${w%.whl}"
+            mkdir -p "$d" && unzip -q -o "$w" -d "$d"
+          done
+          echo "=== 静态库清单 ==="
+          find "$RUNNER_TEMP/wheel-unpack" -name '*.a' | sort
 
-      - name: List PySide6 products
-        run: |
-          echo "=== py-target 树（前 60 行）==="
-          find "$PY_TARGET" -maxdepth 3 \( -name '*.a' -o -name '*.framework' -o -name '*.so' \) | head -60
-          echo "=== 顶层 ==="
-          ls -la "$PY_TARGET" 2>/dev/null || true
-
-      # ---------- Stage F: 审计（arm64 / iOS / minos 17.0，修正版纯 Python 审计） ----------
+      # ---------- Stage D: 审计（每成员 arm64 / iOS / minos 17.0）----------
       - name: Audit all produced members
         run: |
-          python3 audit_macho.py "$PY_TARGET" pyside6-audit.json
-          cp pyside6-audit.json audit-summary.txt 2>/dev/null || true
-          cat pyside6-audit.json
+          python3 audit_macho.py "$RUNNER_TEMP/wheel-unpack" pyside6-audit.json
+          cp pyside6-audit.json audit-summary.txt
 
-      - name: Upload PySide6 install tree
+      - name: Upload PySide6 iOS wheels
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pyside6-ios-arm64-minos17-static
-          path: ${{ runner.temp }}/py-target
-          if-no-files-found: error
+          name: pyside6-ios-arm64-wheels
+          path: pyside-setup-*/dist_ios/*.whl
+          if-no-files-found: warn
 
       - name: Upload audit summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pyside6-audit-summary
-          path: audit-summary.txt
-          if-no-files-found: error
+          path: |
+            pyside6-audit.json
+            audit-summary.txt
+          if-no-files-found: warn
 
       - name: Summary
         if: always()
@@ -221,8 +168,9 @@ jobs:
             echo "### PySide6 iOS 构建产物"
             echo ""
             echo '```'
-            find "$PY_TARGET" -maxdepth 3 -name '*.a' 2>/dev/null | head -40
+            ls -la pyside-setup-*/dist_ios/ 2>/dev/null | head -20
+            find "$RUNNER_TEMP/wheel-unpack" -name '*.a' 2>/dev/null | head -40
             echo '```'
             echo ""
-            cat audit-summary.txt 2>/dev/null || true
+            cat audit-summary.txt 2>/dev/null | head -20 || true
           } >> "$GITHUB_STEP_SUMMARY"
