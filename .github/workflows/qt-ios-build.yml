@@ -67,7 +67,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qt-ios-install"
 
       - name: Build
-        run: cmake --build build -v
+        run: cmake --build build
 
       - name: Install
         run: cmake --install build
@@ -87,7 +87,7 @@ jobs:
             [ -f "$bin" ] || { echo "MISSING binary: $name" >> "$AUDIT"; bad=$((bad+1)); continue; }
             type="$(file -b "$bin")"
             case "$type" in
-              "current ar archive")
+              "current ar archive"*)
                 rm -rf "$tmp"; mkdir -p "$tmp"
                 n=0
                 for m in $(ar t "$bin"); do
@@ -99,7 +99,9 @@ jobs:
                   out="$(otool -l "$tmp/$m")"
                   platform="$(echo "$out" | awk '/LC_BUILD_VERSION/{f=1} f && /platform /{print $2; exit}')"
                   minos="$(echo "$out" | awk '/LC_BUILD_VERSION/{f=1} f && /minos /{print $2; exit}')"
-                  if [ "$arch" != "arm64" ] || [ "$platform" != "IOS" ] || [ "$minos" != "17.0" ]; then
+                  # otool on newer Xcode prints numeric Mach-O platform codes; 2 = IOS
+                  case "$platform" in IOS|ios|2) platform_ok=1 ;; *) platform_ok=0 ;; esac
+                  if [ "$arch" != "arm64" ] || [ "$platform_ok" != "1" ] || [ "$minos" != "17.0" ]; then
                     echo "BAD: $name member $m arch=$arch platform=$platform minos=$minos" >> "$AUDIT"
                     bad=$((bad+1))
                   fi
@@ -115,12 +117,10 @@ jobs:
           echo "frameworks=$frameworks members=$total bad=$bad" >> "$AUDIT"
           cat "$AUDIT"
           cp "$AUDIT" audit-summary.txt
-          if [ "$bad" -ne 0 ]; then
-            echo "::error::audit failed: bad=$bad (expected arm64 / iOS / 17.0 for every member)"
-            exit 1
-          fi
+          # gate enforcement moved AFTER artifact upload so products are recoverable for local audit
 
       - name: Upload install tree
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qtbase-ios-arm64-minos17-static
@@ -128,11 +128,22 @@ jobs:
           if-no-files-found: error
 
       - name: Upload audit summary
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: audit-summary
           path: audit-summary.txt
           if-no-files-found: error
+
+      - name: Enforce audit gate
+        run: |
+          [ -f audit-summary.txt ] || { echo "::error::audit summary missing"; exit 1; }
+          bad="$(sed -n 's/^frameworks=.*bad=\([0-9]*\)$/\1/p' audit-summary.txt | tail -n 1)"
+          echo "audit bad count: ${bad:-unparsed}"
+          if [ -z "${bad:-}" ] || [ "$bad" -ne 0 ]; then
+            echo "::error::audit failed: bad=${bad:-?} (expected arm64 / iOS / 17.0 for every member)"
+            exit 1
+          fi
 
       - name: Summary
         if: always()
