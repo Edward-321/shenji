@@ -31,10 +31,12 @@ jobs:
     name: PySide6 iOS arm64 static
     runs-on: macos-15
     timeout-minutes: 330
-    env:
-      PY_HOST: ${{ runner.temp }}/py-host
-      PY_TARGET: ${{ runner.temp }}/py-target
     steps:
+      - name: Set up shared env
+        run: |
+          echo "PY_HOST=$RUNNER_TEMP/py-host" >> "$GITHUB_ENV"
+          echo "PY_TARGET=$RUNNER_TEMP/py-target" >> "$GITHUB_ENV"
+          echo "RUNNER_TEMP=$RUNNER_TEMP"
       - name: Show toolchain
         run: |
           sw_vers
