@@ -61,19 +61,21 @@ jobs:
           pip install --upgrade pip
           pip install tqdm certifi
 
-      - name: Unpack wheels
+      - name: Locate PySide6 & shiboken6 wheels
         run: |
-          mkdir -p wheel-unpack
-          cd wheel-unpack
-          unzip -q ../wheels/*.zip -d dist_ios_src
-          find dist_ios_src -name '*.whl' -exec unzip -q {} -d unpacked \;
-          ls -R unpacked | head -20
+          find wheels -name '*.whl' -type f
+          PYSIDE_WHEEL=$(find wheels -name 'pyside6-*.whl' -type f | head -1)
+          SHIBOKEN_WHEEL=$(find wheels -name 'shiboken6-*.whl' -type f | head -1)
+          test -n "$PYSIDE_WHEEL"
+          test -n "$SHIBOKEN_WHEEL"
+          echo "PYSIDE_WHEEL=$PYSIDE_WHEEL"
+          echo "SHIBOKEN_WHEEL=$SHIBOKEN_WHEEL"
+          echo "PYSIDE_WHEEL=$PYSIDE_WHEEL" >> "$GITHUB_ENV"
+          echo "SHIBOKEN_WHEEL=$SHIBOKEN_WHEEL" >> "$GITHUB_ENV"
 
       - name: Generate Xcode project (ios_deploy)
         run: |
           . venv/bin/activate
-          PYSIDE_WHEEL=$(find wheel-unpack -name 'pyside6-*.whl' | head -1)
-          SHIBOKEN_WHEEL=$(find wheel-unpack -name 'shiboken6-*.whl' | head -1)
           XCFRAMEWORK=$(pwd)/python/Python.xcframework
           python pyside-setup/tools/pyside-tools/ios_deploy.py ghost-app/main.py \
             --name GhostIOS \
