@@ -14,6 +14,8 @@ on:
   workflow_dispatch:
   push:
     branches: [cloud-qt-ios-build]
+    paths:
+      - .github/workflows/pyside6-ios-build.yml
 
 concurrency:
   group: pyside6-ios-build

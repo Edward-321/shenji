@@ -91,6 +91,27 @@ jobs:
 
       - name: Build unsigned app with xcodebuild
         run: |
+          # utils.sh signs each framework unconditionally; when CODE_SIGNING_ALLOWED=NO
+          # the identity is empty and /usr/bin/codesign fails ("keychain"). Patch it to
+          # skip signing when the identity is empty or "-" (ad-hoc).
+          UTILS=python/Python.xcframework/build/utils.sh
+          python3 - "$UTILS" <<'PYEOF'
+          import sys
+          p = sys.argv[1]
+          out = []
+          patched = 0
+          for line in open(p):
+              if '/usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY"' in line:
+                  guard = ('    if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] '
+                           '&& [ "$EXPANDED_CODE_SIGN_IDENTITY" != "-" ]; then ')
+                  line = guard + line.strip() + '; fi\n'
+                  patched += 1
+              out.append(line)
+          assert patched == 1, f"patched={patched}"
+          open(p, 'w').writelines(out)
+          print(f"utils.sh patched ({patched} line)")
+          PYEOF
+          grep -n 'codesign' "$UTILS"
           PROJECT=$(find ghost-app/deployment -name '*.xcodeproj' | head -1)
           echo "PROJECT=$PROJECT"
           xcodebuild -project "$PROJECT" \
