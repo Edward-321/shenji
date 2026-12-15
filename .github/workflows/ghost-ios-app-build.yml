@@ -13,6 +13,18 @@ name: ghost-ios-app-build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [cloud-qt-ios-build]
+    paths:
+      - ghost-app/**
+      - .github/workflows/ghost-ios-app-build.yml
+
+concurrency:
+  group: ghost-ios-app-build
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
