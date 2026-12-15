@@ -76,8 +76,11 @@ jobs:
       - name: Generate Xcode project (ios_deploy)
         run: |
           . venv/bin/activate
+          DEPLOY=$(find pyside-setup -name 'ios_deploy.py' -path '*pyside-tools*' | head -1)
+          test -n "$DEPLOY"
+          echo "DEPLOY=$DEPLOY"
           XCFRAMEWORK=$(pwd)/python/Python.xcframework
-          python pyside-setup/tools/pyside-tools/ios_deploy.py ghost-app/main.py \
+          python "$DEPLOY" ghost-app/main.py \
             --name GhostIOS \
             --bundle-id com.ghost.downloader.ios \
             --wheel-pyside "$PYSIDE_WHEEL" \
@@ -91,16 +94,15 @@ jobs:
           PROJECT=$(find ghost-app/deployment -name '*.xcodeproj' | head -1)
           echo "PROJECT=$PROJECT"
           xcodebuild -project "$PROJECT" \
-            -scheme GhostIOS \
+            -target GhostIOS \
             -sdk iphoneos \
             -configuration Release \
-            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             build
 
       - name: Package unsigned IPA
         run: |
-          APP=$(find build/Build/Products -name 'GhostIOS.app' | head -1)
+          APP=$(find ghost-app/deployment -name 'GhostIOS.app' -type d | head -1)
           echo "APP=$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
