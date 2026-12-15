@@ -127,10 +127,13 @@ jobs:
           echo "APP=$APP"
           cat > /tmp/scan_bundle.py <<'PYEOF'
           import os, struct, sys
+          # Mach-O filetypes (mh.h)
           FT = {1:'OBJECT',2:'EXECUTE',3:'FVMLIB',4:'CORE',5:'PRELOAD',6:'DYLIB',
-                7:'DYLINKER',8:'BUNDLE',9:'DSYM',10:'KEXT',11:'FILESET',
-                12:'DEVSPEC',13:'DYLIB_STUB',14:'DEVIMAGE',15:'REEXPORT',17:'REEXPORT'}
-          SUPPORTED = {2,6,8,9,15,17}   # ldid can sign these
+                7:'DYLINKER',8:'BUNDLE',9:'DSYM',10:'KEXT_BUNDLE',11:'APPLE_EXTBINARY',
+                12:'APPLE_DYLIB',13:'APPLE_DYLIB_STUB',14:'DYLIB_STUB',
+                15:'DYLIB_STUB_TBD',16:'DYLIB_INSTALL_NAME',17:'REEXPORT'}
+          # ldid only signs these (see ldid.cpp check for MH_EXECUTE/DYLIB/BUNDLE/DYLINKER)
+          SUPPORTED = {2,6,7,8}
           root = sys.argv[1]
           report = []
           for dirpath, dirs, files in os.walk(root):
@@ -178,7 +181,9 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r -q ghost-ios-unsigned.ipa Payload
-          du -sh ghost-ios-unsigned.ipa
+          # TrollStore Lite (白巨魔) 识别 .tipa 扩展名，产出同内容 tipa
+          cp ghost-ios-unsigned.ipa ghost-ios-unsigned.tipa
+          du -sh ghost-ios-unsigned.ipa ghost-ios-unsigned.tipa
 
       - name: Upload Mach-O report (diagnostic)
         uses: actions/upload-artifact@v4
@@ -192,6 +197,12 @@ jobs:
         with:
           name: ghost-ios-unsigned
           path: ghost-ios-unsigned.ipa
+
+      - name: Upload unsigned TIPA (TrollStore)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-ios-unsigned-tipa
+          path: ghost-ios-unsigned.tipa
 
       - name: Upload Xcode project (for local iteration)
         uses: actions/upload-artifact@v4
