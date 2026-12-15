@@ -130,11 +130,36 @@ jobs:
           zip -r -q ghost-ios-unsigned.ipa Payload
           du -sh ghost-ios-unsigned.ipa
 
+      - name: Sign IPA with ldid
+        run: |
+          unzip -q ghost-ios-unsigned.ipa
+          APP=$(find Payload -name '*.app' -type d | head -1)
+          EXE=$(defaults read "$APP/Info.plist" CFBundleExecutable)
+          
+          TARGETS=$(mktemp)
+          find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.framework' \) > "$TARGETS"
+          
+          while IFS= read -r t; do
+            # 简单过滤：只对二进制文件进行 ad-hoc 签名
+            if file "$t" | grep -qE "Mach-O|executable|dylib"; then
+              ldid -S "$t" || true
+            fi
+          done < "$TARGETS"
+          
+          zip -r -q ghost-ios-signed.ipa Payload
+          du -sh ghost-ios-signed.ipa
+
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: ghost-ios-unsigned
           path: ghost-ios-unsigned.ipa
+
+      - name: Upload signed IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-ios-signed
+          path: ghost-ios-signed.ipa
 
       - name: Upload Xcode project (for local iteration)
         uses: actions/upload-artifact@v4
