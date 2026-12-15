@@ -1,0 +1,107 @@
+name: ghost-ios-app-build
+
+# 里程碑 1：把"CPython 3.15 iOS XCframework + 自建 PySide6 6.12.1 iOS wheel"经官方
+# ios_deploy 工具生成 Xcode 工程，xcodebuild 产出未签名 .app，打包成未签名 .ipa 上传。
+# 本地再 ldid 签名 + 安装到越狱 iPhone (iOS 17.1.2)。
+#
+# 输入：
+#   - wheels artifact 来自 run 49423822823（pyside6-ios-arm64-wheels）
+#   - python.org CPython 3.15.0 iOS XCframework（SHA256 固定校验）
+#   - 应用源码 ghost-app/（当前为里程碑1最小入口）
+#
+# 输出 artifact：ghost-ios-unsigned.ipa（Payload/GhostIOS.app）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Download PySide6 iOS wheels (from run 49423822823)
+        uses: actions/download-artifact@v4
+        with:
+          name: pyside6-ios-arm64-wheels
+          run-id: 49423822823
+          github-token: ${{ github.token }}
+          path: wheels
+
+      - name: Download & verify CPython 3.15.0 iOS XCframework
+        run: |
+          set -eux
+          mkdir -p python
+          curl -fsSL -o python/python-3.15.0-iOS-XCframework.tar.gz \
+            https://www.python.org/ftp/python/3.15.0/python-3.15.0-iOS-XCframework.tar.gz
+          echo "68e98ab35cc0643ba3a227a8c7768da45c2a5e67dbe1bc26598537e96680fd19  python/python-3.15.0-iOS-XCframework.tar.gz" | shasum -a 256 -c -
+          tar xzf python/python-3.15.0-iOS-XCframework.tar.gz -C python
+
+      - name: Clone pyside-setup v6.12.1 (provides ios_deploy tool)
+        run: |
+          git clone --depth 1 --branch v6.12.1 https://github.com/qtproject/pyside-pyside-setup.git pyside-setup
+
+      - name: Set up deploy venv
+        run: |
+          python3 -m venv venv
+          . venv/bin/activate
+          pip install --upgrade pip
+          pip install tqdm certifi
+
+      - name: Unpack wheels
+        run: |
+          mkdir -p wheel-unpack
+          cd wheel-unpack
+          unzip -q ../wheels/*.zip -d dist_ios_src
+          find dist_ios_src -name '*.whl' -exec unzip -q {} -d unpacked \;
+          ls -R unpacked | head -20
+
+      - name: Generate Xcode project (ios_deploy)
+        run: |
+          . venv/bin/activate
+          PYSIDE_WHEEL=$(find wheel-unpack -name 'pyside6-*.whl' | head -1)
+          SHIBOKEN_WHEEL=$(find wheel-unpack -name 'shiboken6-*.whl' | head -1)
+          XCFRAMEWORK=$(pwd)/python/Python.xcframework
+          python pyside-setup/tools/pyside-tools/ios_deploy.py ghost-app/main.py \
+            --name GhostIOS \
+            --bundle-id com.ghost.downloader.ios \
+            --wheel-pyside "$PYSIDE_WHEEL" \
+            --wheel-shiboken "$SHIBOKEN_WHEEL" \
+            --xcframework-path "$XCFRAMEWORK" \
+            --app-version 0.1.0 \
+            -v
+
+      - name: Build unsigned app with xcodebuild
+        run: |
+          PROJECT=$(find ghost-app/deployment -name '*.xcodeproj' | head -1)
+          echo "PROJECT=$PROJECT"
+          xcodebuild -project "$PROJECT" \
+            -scheme GhostIOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build/Build/Products -name 'GhostIOS.app' | head -1)
+          echo "APP=$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r -q ghost-ios-unsigned.ipa Payload
+          du -sh ghost-ios-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-ios-unsigned
+          path: ghost-ios-unsigned.ipa
+
+      - name: Upload Xcode project (for local iteration)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-ios-xcodeproj
+          path: ghost-app/deployment
+          if-no-files-found: warn
